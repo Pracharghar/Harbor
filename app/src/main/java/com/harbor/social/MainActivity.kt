@@ -1,4 +1,3 @@
-
 package com.harbor.social
 
 import android.os.Bundle
@@ -7,938 +6,471 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.ListenerRegistration
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-private val Navy = Color(0xFF09265D)
-private val Blue = Color(0xFF1769E8)
-private val LightBg = Color(0xFFF3F6FC)
-private val Ink = Color(0xFF17233D)
-private val Muted = Color(0xFF77839A)
+private val HarborNavy = Color(0xFF09265D)
+private val HarborBlue = Color(0xFF1769E8)
+private val HarborBg = Color(0xFFF4F7FC)
+private val HarborInk = Color(0xFF17233D)
+private val HarborMuted = Color(0xFF77839A)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        window.statusBarColor = Navy.toArgb()
-        window.navigationBarColor = Navy.toArgb()
-
-        setContent {
-            MaterialTheme {
-                HarborApp()
-            }
-        }
+        window.statusBarColor = android.graphics.Color.rgb(9, 38, 93)
+        window.navigationBarColor = android.graphics.Color.rgb(9, 38, 93)
+        setContent { HarborApp() }
     }
 }
 
+private data class HarborPost(
+    val id: String,
+    val uid: String,
+    val author: String,
+    val username: String,
+    val body: String,
+    val createdAt: Long,
+    val likes: List<String>
+)
+
 @Composable
-fun HarborApp() {
+private fun HarborApp() {
     val auth = remember { FirebaseAuth.getInstance() }
     val db = remember { FirebaseFirestore.getInstance() }
-
-    var user by remember { mutableStateOf(auth.currentUser) }
-    var page by remember { mutableStateOf("Welcome") }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
-
-    var name by remember { mutableStateOf("") }
+    var currentUser by remember { mutableStateOf(auth.currentUser) }
+    var page by remember { mutableStateOf("Feed") }
+    var notice by remember { mutableStateOf("") }
+    var displayName by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-
-    var profileName by remember { mutableStateOf("") }
-    var profileUsername by remember { mutableStateOf("") }
-    var profileBio by remember { mutableStateOf("") }
+    var bio by remember { mutableStateOf("") }
+    var posts by remember { mutableStateOf(listOf<HarborPost>()) }
+    var users by remember { mutableStateOf(listOf<Map<String, Any>>()) }
+    var selectedChat by remember { mutableStateOf<Map<String, Any>?>(null) }
 
     DisposableEffect(auth) {
-        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-            user = firebaseAuth.currentUser
-            if (firebaseAuth.currentUser != null) {
-                page = "Home"
-            } else if (page == "Home" || page == "Profile") {
-                page = "Welcome"
-            }
-        }
+        val listener = FirebaseAuth.AuthStateListener { currentUser = it.currentUser }
         auth.addAuthStateListener(listener)
         onDispose { auth.removeAuthStateListener(listener) }
     }
 
-    fun loadProfile(firebaseUser: FirebaseUser) {
-        db.collection("users")
-            .document(firebaseUser.uid)
-            .get()
-            .addOnSuccessListener { doc ->
-                profileName = doc.getString("displayName")
-                    ?: firebaseUser.displayName ?: ""
-                profileUsername = doc.getString("username") ?: ""
-                profileBio = doc.getString("bio") ?: ""
+    DisposableEffect(currentUser?.uid) {
+        val uid = currentUser?.uid
+        if (uid == null) return@DisposableEffect onDispose { }
+        var profileListener: ListenerRegistration? = null
+        var postListener: ListenerRegistration? = null
+        profileListener = db.collection("users").document(uid).addSnapshotListener { snap, _ ->
+            if (snap != null && snap.exists()) {
+                displayName = snap.getString("displayName").orEmpty()
+                username = snap.getString("username").orEmpty()
+                bio = snap.getString("bio").orEmpty()
+            } else {
+                displayName = currentUser?.displayName.orEmpty()
             }
-    }
-
-    fun saveProfile(firebaseUser: FirebaseUser) {
-        val data = hashMapOf(
-            "uid" to firebaseUser.uid,
-            "displayName" to profileName,
-            "username" to profileUsername,
-            "email" to (firebaseUser.email ?: ""),
-            "bio" to profileBio,
-            "updatedAt" to System.currentTimeMillis()
-        )
-
-        db.collection("users")
-            .document(firebaseUser.uid)
-            .set(data, SetOptions.merge())
-            .addOnSuccessListener {
-                message = "Profile updated successfully."
-            }
-            .addOnFailureListener {
-                message = it.localizedMessage ?: "Profile update failed."
-            }
-    }
-
-    fun register() {
-        if (name.isBlank() || username.isBlank() ||
-            email.isBlank() || password.length < 6
-        ) {
-            message = "Fill all fields. Password must be at least 6 characters."
-            return
         }
+        postListener = db.collection("posts").addSnapshotListener { snap, _ ->
+            posts = snap?.documents.orEmpty().mapNotNull { d ->
+                val owner = d.getString("uid") ?: return@mapNotNull null
+                HarborPost(d.id, owner, d.getString("author").orEmpty(),
+                    d.getString("username").orEmpty(), d.getString("body").orEmpty(),
+                    d.getLong("createdAt") ?: 0L,
+                    (d.get("likes") as? List<*>)?.filterIsInstance<String>().orEmpty())
+            }.sortedByDescending { it.createdAt }
+        }
+        onDispose { profileListener?.remove(); postListener?.remove() }
+    }
 
-        busy = true
-        message = ""
-
-        auth.createUserWithEmailAndPassword(email.trim(), password)
-            .addOnCompleteListener { task ->
-                busy = false
-                if (task.isSuccessful) {
-                    val newUser = auth.currentUser
-                    if (newUser != null) {
-                        val data = hashMapOf(
-                            "uid" to newUser.uid,
-                            "displayName" to name.trim(),
-                            "username" to username.trim(),
-                            "email" to email.trim(),
-                            "bio" to "",
-                            "photoUrl" to "",
-                            "isPrivate" to false,
-                            "createdAt" to System.currentTimeMillis()
-                        )
-
-                        db.collection("users")
-                            .document(newUser.uid)
-                            .set(data)
-                            .addOnSuccessListener {
-                                profileName = name.trim()
-                                profileUsername = username.trim()
-                                profileBio = ""
-                                message = "Account created successfully."
-                                page = "Home"
-                            }
-                            .addOnFailureListener {
-                                message = "Account created, but profile save failed: ${it.localizedMessage}"
-                                page = "Home"
-                            }
+    MaterialTheme(colorScheme = lightColorScheme(
+        primary = HarborBlue, background = HarborBg, surface = Color.White
+    )) {
+        if (currentUser == null) {
+            AuthScreen(
+                onLogin = { email, pass ->
+                    auth.signInWithEmailAndPassword(email.trim(), pass)
+                        .addOnSuccessListener { notice = "" }
+                        .addOnFailureListener { notice = it.localizedMessage ?: "Login failed" }
+                },
+                onRegister = { name, handle, email, pass ->
+                    auth.createUserWithEmailAndPassword(email.trim(), pass)
+                        .addOnSuccessListener { result ->
+                            val uid = result.user?.uid ?: return@addOnSuccessListener
+                            db.collection("users").document(uid).set(
+                                mapOf("uid" to uid, "displayName" to name.trim(),
+                                    "username" to handle.trim().removePrefix("@"),
+                                    "email" to email.trim(), "bio" to "", "createdAt" to FieldValue.serverTimestamp())
+                            ).addOnFailureListener { notice = it.localizedMessage ?: "Profile setup failed" }
+                        }.addOnFailureListener { notice = it.localizedMessage ?: "Registration failed" }
+                },
+                onReset = { email ->
+                    auth.sendPasswordResetEmail(email.trim())
+                        .addOnSuccessListener { notice = "Password reset email sent." }
+                        .addOnFailureListener { notice = it.localizedMessage ?: "Could not send reset email" }
+                },
+                notice = notice
+            )
+        } else {
+            Scaffold(
+                containerColor = HarborBg,
+                topBar = { HarborTopBar(title = "Harbor", onLogout = { auth.signOut(); page = "Feed" }) },
+                bottomBar = {
+                    NavigationBar(containerColor = Color.White) {
+                        listOf("Feed", "Explore", "Inbox", "Profile").forEach { destination ->
+                            NavigationBarItem(
+                                selected = page == destination,
+                                onClick = { page = destination },
+                                icon = { Text(when(destination) { "Feed" -> "⌂"; "Explore" -> "⌕"; "Inbox" -> "✉"; else -> "◉" }, fontSize = 20.sp) },
+                                label = { Text(destination) }
+                            )
+                        }
                     }
-                } else {
-                    message = task.exception?.localizedMessage
-                        ?: "Registration failed."
                 }
-            }
-    }
-
-    fun login() {
-        if (email.isBlank() || password.isBlank()) {
-            message = "Enter email and password."
-            return
-        }
-
-        busy = true
-        message = ""
-
-        auth.signInWithEmailAndPassword(email.trim(), password)
-            .addOnCompleteListener { task ->
-                busy = false
-                if (task.isSuccessful) {
-                    auth.currentUser?.let { loadProfile(it) }
-                    page = "Home"
-                } else {
-                    message = task.exception?.localizedMessage
-                        ?: "Login failed."
-                }
-            }
-    }
-
-    fun resetPassword() {
-        if (email.isBlank()) {
-            message = "Enter your email address first."
-            return
-        }
-
-        busy = true
-        auth.sendPasswordResetEmail(email.trim())
-            .addOnCompleteListener { task ->
-                busy = false
-                message = if (task.isSuccessful) {
-                    "Password reset email sent. Check your inbox."
-                } else {
-                    task.exception?.localizedMessage ?: "Could not send reset email."
-                }
-            }
-    }
-
-    LaunchedEffect(user?.uid) {
-        user?.let { loadProfile(it) }
-    }
-
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = LightBg
-    ) {
-        Column(Modifier.fillMaxSize()) {
-
-            if (page !in listOf("Welcome", "Login", "Signup")) {
-                HarborHeader(
-                    onHome = { page = "Home" },
-                    onProfile = { page = "Profile" }
-                )
-            }
-
-            Box(Modifier.weight(1f)) {
-                when (page) {
-                    "Welcome" -> WelcomeScreen(
-                        onLogin = { message = ""; page = "Login" },
-                        onSignup = { message = ""; page = "Signup" },
-                        onGuest = { page = "Home" }
-                    )
-
-                    "Login" -> AuthScreen(
-                        title = "Welcome Back",
-                        subtitle = "Login to your Harbor account",
-                        email = email,
-                        onEmail = { email = it },
-                        password = password,
-                        onPassword = { password = it },
-                        busy = busy,
-                        message = message,
-                        buttonText = "Login",
-                        onSubmit = { login() },
-                        onOther = { message = ""; page = "Signup" },
-                        otherText = "Create New Account",
-                        onReset = { resetPassword() },
-                        onBack = { page = "Welcome" }
-                    )
-
-                    "Signup" -> SignupScreen(
-                        name = name,
-                        onName = { name = it },
-                        username = username,
-                        onUsername = { username = it },
-                        email = email,
-                        onEmail = { email = it },
-                        password = password,
-                        onPassword = { password = it },
-                        busy = busy,
-                        message = message,
-                        onSubmit = { register() },
-                        onLogin = { message = ""; page = "Login" },
-                        onBack = { page = "Welcome" }
-                    )
-
-                    "Home" -> HomeScreen(
-                        user = user,
-                        onProfile = { page = "Profile" },
-                        onLogout = {
-                            auth.signOut()
-                            message = "You have logged out."
-                            page = "Welcome"
+            ) { padding ->
+                Column(Modifier.fillMaxSize().padding(padding)) {
+                    if (notice.isNotBlank()) {
+                        Text(notice, color = HarborBlue, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    }
+                    when (page) {
+                        "Feed" -> FeedScreen(posts, currentUser!!.uid, displayName, username,
+                            onPost = { body ->
+                                db.collection("posts").add(mapOf(
+                                    "uid" to currentUser!!.uid, "author" to displayName.ifBlank { currentUser!!.email.orEmpty() },
+                                    "username" to username, "body" to body.trim(),
+                                    "createdAt" to System.currentTimeMillis(), "likes" to emptyList<String>()
+                                )).addOnSuccessListener { notice = "Post published." }
+                                    .addOnFailureListener { notice = it.localizedMessage ?: "Post failed" }
+                            },
+                            onLike = { post ->
+                                val ref = db.collection("posts").document(post.id)
+                                val op = if (currentUser!!.uid in post.likes) FieldValue.arrayRemove(currentUser!!.uid)
+                                         else FieldValue.arrayUnion(currentUser!!.uid)
+                                ref.update("likes", op)
+                            },
+                            onComments = { post -> page = "Comments:${post.id}" }
+                        )
+                        "Explore" -> ExploreScreen(db, currentUser!!.uid, onChat = { user ->
+                            selectedChat = user; page = "Chat"
+                        })
+                        "Inbox" -> InboxScreen(db, currentUser!!.uid, onOpen = { chat ->
+                            selectedChat = chat; page = "Chat"
+                        })
+                        "Chat" -> selectedChat?.let { ChatScreen(db, currentUser!!.uid, it, onBack = { page = "Inbox" }) }
+                        "Profile" -> ProfileScreen(displayName, username, bio,
+                            onSave = { name, handle, about ->
+                                db.collection("users").document(currentUser!!.uid).set(
+                                    mapOf("uid" to currentUser!!.uid, "displayName" to name.trim(),
+                                        "username" to handle.trim().removePrefix("@"), "bio" to about.trim(),
+                                        "email" to currentUser!!.email.orEmpty()), com.google.firebase.firestore.SetOptions.merge()
+                                ).addOnSuccessListener { notice = "Profile saved." }
+                                    .addOnFailureListener { notice = it.localizedMessage ?: "Save failed" }
+                            },
+                            onDeleteAccount = {
+                                currentUser!!.delete().addOnSuccessListener { auth.signOut() }
+                                    .addOnFailureListener { notice = "Please sign in again before deleting your account." }
+                            }
+                        )
+                        else -> {
+                            if (page.startsWith("Comments:")) {
+                                val postId = page.substringAfter(":")
+                                CommentsScreen(db, postId, currentUser!!.uid, displayName, onBack = { page = "Feed" })
+                            }
                         }
-                    )
-
-                    "Profile" -> ProfileScreen(
-                        name = profileName,
-                        onName = { profileName = it },
-                        username = profileUsername,
-                        onUsername = { profileUsername = it },
-                        bio = profileBio,
-                        onBio = { profileBio = it },
-                        email = user?.email ?: "",
-                        message = message,
-                        onSave = {
-                            user?.let { saveProfile(it) }
-                        },
-                        onLogout = {
-                            auth.signOut()
-                            page = "Welcome"
-                        }
-                    )
-
-                    "Contact" -> InformationScreen(
-                        title = "Contact Us",
-                        onBack = { page = "Home" }
-                    )
-
-                    "Privacy" -> InformationScreen(
-                        title = "Privacy Policy",
-                        onBack = { page = "Home" }
-                    )
-
-                    "Terms" -> InformationScreen(
-                        title = "Terms & Conditions",
-                        onBack = { page = "Home" }
-                    )
+                    }
                 }
             }
+        }
+    }
+}
 
-            if (page in listOf("Home", "Profile")) {
-                HarborBottomBar(
-                    selected = page,
-                    onHome = { page = "Home" },
-                    onProfile = { page = "Profile" }
-                )
+@Composable
+private fun HarborTopBar(title: String, onLogout: () -> Unit) {
+    Row(Modifier.fillMaxWidth().background(HarborNavy).padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(38.dp).background(HarborBlue, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+            Text("H", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 23.sp)
+        }
+        Text(title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.weight(1f).padding(start = 10.dp))
+        TextButton(onClick = onLogout) { Text("Log out", color = Color.White) }
+    }
+}
+
+@Composable
+private fun AuthScreen(
+    onLogin: (String, String) -> Unit,
+    onRegister: (String, String, String, String) -> Unit,
+    onReset: (String) -> Unit,
+    notice: String
+) {
+    var mode by remember { mutableStateOf("Login") }
+    var name by remember { mutableStateOf("") }
+    var handle by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().background(HarborBg).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center) {
+        Box(Modifier.size(66.dp).background(HarborNavy, RoundedCornerShape(20.dp)), contentAlignment = Alignment.Center) {
+            Text("H", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Bold)
+        }
+        Text("Harbor", color = HarborNavy, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        Text("Connect • Share • Discover", color = HarborMuted)
+        Spacer(Modifier.height(22.dp))
+        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(if (mode == "Login") "Welcome back" else if (mode == "Register") "Create your account" else "Reset password",
+                    fontSize = 22.sp, fontWeight = FontWeight.Bold, color = HarborInk)
+                if (mode == "Register") {
+                    HarborField(name, { name = it }, "Full name")
+                    HarborField(handle, { handle = it }, "Username")
+                }
+                HarborField(email, { email = it }, "Email", keyboard = KeyboardType.Email)
+                if (mode != "Reset") HarborField(password, { password = it }, "Password", password = true)
+                Button(onClick = {
+                    when(mode) {
+                        "Login" -> onLogin(email, password)
+                        "Register" -> onRegister(name, handle, email, password)
+                        else -> onReset(email)
+                    }
+                }, Modifier.fillMaxWidth(), enabled = email.isNotBlank() && (mode == "Reset" || password.length >= 6)) {
+                    Text(if (mode == "Login") "Login" else if (mode == "Register") "Create account" else "Send reset email")
+                }
+                if (notice.isNotBlank()) Text(notice, color = HarborBlue, fontSize = 13.sp)
+                TextButton(onClick = { mode = if (mode == "Login") "Register" else "Login" }, Modifier.align(Alignment.CenterHorizontally)) {
+                    Text(if (mode == "Login") "New to Harbor? Create account" else "Already have an account? Login")
+                }
+                if (mode == "Login") TextButton(onClick = { mode = "Reset" }, Modifier.align(Alignment.CenterHorizontally)) {
+                    Text("Forgot password?")
+                }
             }
         }
     }
 }
 
 @Composable
-fun HarborLogo() {
-    Box(
-        Modifier
-            .size(92.dp)
-            .background(Navy, RoundedCornerShape(25.dp)),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            "H",
-            color = Color.White,
-            fontSize = 62.sp,
-            fontWeight = FontWeight.ExtraBold
-        )
-    }
+private fun HarborField(value: String, onValue: (String) -> Unit, label: String,
+                        keyboard: KeyboardType = KeyboardType.Text, password: Boolean = false) {
+    OutlinedTextField(value, onValue, label = { Text(label) }, modifier = Modifier.fillMaxWidth(),
+        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+        visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None)
 }
 
 @Composable
-fun WelcomeScreen(
-    onLogin: () -> Unit,
-    onSignup: () -> Unit,
-    onGuest: () -> Unit
-) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Navy)
-            .verticalScroll(rememberScrollState())
-            .padding(28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        HarborLogo()
-        Spacer(Modifier.height(20.dp))
-
-        Text(
-            "Harbor",
-            color = Color.White,
-            fontSize = 40.sp,
-            fontWeight = FontWeight.ExtraBold
-        )
-        Text(
-            "SOCIAL NETWORK",
-            color = Color(0xFFB9D5FF),
-            letterSpacing = 4.sp
-        )
-
-        Spacer(Modifier.height(20.dp))
-        Text(
-            "Connect • Share • Discover",
-            color = Color.White,
-            fontSize = 17.sp
-        )
-
-        Spacer(Modifier.height(40.dp))
-
-        Button(
-            onClick = onSignup,
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Color.White,
-                contentColor = Navy
-            )
-        ) {
-            Text("Create New Account")
+private fun FeedScreen(posts: List<HarborPost>, uid: String, name: String, username: String,
+                       onPost: (String) -> Unit, onLike: (HarborPost) -> Unit, onComments: (HarborPost) -> Unit) {
+    var draft by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(14.dp)) {
+            Text("Your feed", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = HarborInk)
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    OutlinedTextField(draft, { draft = it }, Modifier.fillMaxWidth(),
+                        placeholder = { Text("What’s happening?") }, minLines = 2)
+                    Button(onClick = { if (draft.isNotBlank()) { onPost(draft); draft = "" } },
+                        enabled = draft.isNotBlank(), modifier = Modifier.align(Alignment.End)) { Text("Publish") }
+                }
+            }
         }
-
-        OutlinedButton(
-            onClick = onLogin,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Login", color = Color.White)
-        }
-
-        TextButton(onClick = onGuest) {
-            Text("Continue as Guest", color = Color.White)
+        if (posts.isEmpty()) {
+            Text("No posts yet. Be the first to share something.", color = HarborMuted, modifier = Modifier.padding(18.dp))
+        } else LazyColumn(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(posts, key = { it.id }) { post ->
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+                    Column(Modifier.padding(15.dp)) {
+                        Text(post.author.ifBlank { "Harbor member" }, fontWeight = FontWeight.Bold, color = HarborInk)
+                        if (post.username.isNotBlank()) Text("@${post.username}", color = HarborMuted, fontSize = 12.sp)
+                        Spacer(Modifier.height(10.dp))
+                        Text(post.body, color = HarborInk, fontSize = 16.sp)
+                        Spacer(Modifier.height(12.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { onLike(post) }) { Text(if (uid in post.likes) "♥ Liked" else "♡ Like") }
+                            Text("${post.likes.size}", color = HarborMuted)
+                            TextButton(onClick = { onComments(post) }) { Text("Comments") }
+                            Spacer(Modifier.weight(1f))
+                            Text(formatTime(post.createdAt), color = HarborMuted, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-fun AuthScreen(
-    title: String,
-    subtitle: String,
-    email: String,
-    onEmail: (String) -> Unit,
-    password: String,
-    onPassword: (String) -> Unit,
-    busy: Boolean,
-    message: String,
-    buttonText: String,
-    onSubmit: () -> Unit,
-    onOther: () -> Unit,
-    otherText: String,
-    onReset: () -> Unit,
-    onBack: () -> Unit
-) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            "← Back",
-            color = Blue,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onBack() }
-        )
+private fun ExploreScreen(db: FirebaseFirestore, uid: String, onChat: (Map<String, Any>) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    var people by remember { mutableStateOf(listOf<Map<String, Any>>()) }
+    DisposableEffect(Unit) {
+        val listener = db.collection("users").addSnapshotListener { snap, _ ->
+            people = snap?.documents.orEmpty().map { it.data.orEmpty() }.filter { it["uid"] != uid }
+        }
+        onDispose { listener.remove() }
+    }
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Text("Discover people", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = HarborInk)
+        HarborField(query, { query = it }, "Search name or username")
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(people.filter {
+                val q = query.trim().removePrefix("@")
+                q.isBlank() || it["displayName"].toString().contains(q, true) || it["username"].toString().contains(q, true)
+            }) { person ->
+                val personUid = person["uid"]?.toString().orEmpty()
+                Card(Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(person["displayName"]?.toString().orEmpty(), fontWeight = FontWeight.Bold)
+                            Text("@${person["username"] ?: ""}", color = HarborMuted)
+                        }
+                        TextButton(onClick = {
+                            db.collection("follows").document("${uid}_$personUid").set(
+                                mapOf("followerId" to uid, "followingId" to personUid, "createdAt" to System.currentTimeMillis())
+                            )
+                        }) { Text("Follow") }
+                        TextButton(onClick = { onChat(person) }) { Text("Message") }
+                    }
+                }
+            }
+        }
+    }
+}
 
-        Spacer(Modifier.height(30.dp))
-        HarborLogo()
-        Spacer(Modifier.height(18.dp))
-
-        Text(title, fontSize = 28.sp, color = Navy,
-            fontWeight = FontWeight.Bold)
-        Text(subtitle, color = Muted)
-
-        Spacer(Modifier.height(28.dp))
-
-        OutlinedTextField(
-            value = email,
-            onValueChange = onEmail,
-            label = { Text("Email address") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true
-        )
-
+@Composable
+private fun ProfileScreen(name: String, username: String, bio: String,
+                          onSave: (String, String, String) -> Unit, onDeleteAccount: () -> Unit) {
+    var n by remember(name) { mutableStateOf(name) }
+    var u by remember(username) { mutableStateOf(username) }
+    var b by remember(bio) { mutableStateOf(bio) }
+    Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Your profile", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = HarborInk)
+        HarborField(n, { n = it }, "Display name")
+        HarborField(u, { u = it }, "Username")
+        OutlinedTextField(b, { b = it }, Modifier.fillMaxWidth(), label = { Text("Bio") }, minLines = 3)
+        Button(onClick = { onSave(n, u, b) }, Modifier.fillMaxWidth()) { Text("Save profile") }
         Spacer(Modifier.height(12.dp))
-
-        OutlinedTextField(
-            value = password,
-            onValueChange = onPassword,
-            label = { Text("Password") },
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true
-        )
-
-        TextButton(onClick = onReset) {
-            Text("Forgot Password?")
-        }
-
-        if (message.isNotBlank()) {
-            Text(message, color = Color(0xFFB3261E))
-            Spacer(Modifier.height(8.dp))
-        }
-
-        Button(
-            onClick = onSubmit,
-            enabled = !busy,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-        ) {
-            if (busy) CircularProgressIndicator(
-                modifier = Modifier.size(22.dp),
-                color = Color.White
-            ) else Text(buttonText)
-        }
-
-        Spacer(Modifier.height(16.dp))
-        Text(otherText, color = Blue,
-            modifier = Modifier.clickable { onOther() })
-    }
-}
-
-@Composable
-fun SignupScreen(
-    name: String,
-    onName: (String) -> Unit,
-    username: String,
-    onUsername: (String) -> Unit,
-    email: String,
-    onEmail: (String) -> Unit,
-    password: String,
-    onPassword: (String) -> Unit,
-    busy: Boolean,
-    message: String,
-    onSubmit: () -> Unit,
-    onLogin: () -> Unit,
-    onBack: () -> Unit
-) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(22.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            "← Back",
-            color = Blue,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onBack() }
-        )
-
-        Spacer(Modifier.height(20.dp))
-        HarborLogo()
-        Text("Create Account", fontSize = 27.sp,
-            fontWeight = FontWeight.Bold, color = Navy)
-
-        Spacer(Modifier.height(20.dp))
-
-        OutlinedTextField(
-            value = name,
-            onValueChange = onName,
-            label = { Text("Full Name") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true
-        )
-        OutlinedTextField(
-            value = username,
-            onValueChange = onUsername,
-            label = { Text("Username") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true
-        )
-        OutlinedTextField(
-            value = email,
-            onValueChange = onEmail,
-            label = { Text("Email Address") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true
-        )
-        OutlinedTextField(
-            value = password,
-            onValueChange = onPassword,
-            label = { Text("Password (minimum 6 characters)") },
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true
-        )
-
-        if (message.isNotBlank()) {
-            Text(message, color = Color.Red)
-        }
-
-        Spacer(Modifier.height(15.dp))
-        Button(
-            onClick = onSubmit,
-            enabled = !busy,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-        ) {
-            if (busy) CircularProgressIndicator(
-                modifier = Modifier.size(22.dp),
-                color = Color.White
-            ) else Text("Create Account")
-        }
-
-        TextButton(onClick = onLogin) {
-            Text("Already have an account? Login")
+        Text("Account", fontWeight = FontWeight.Bold, color = HarborInk)
+        Text("Account deletion permanently removes your Firebase Authentication account. Associated Firestore content needs a separate deletion workflow.", color = HarborMuted, fontSize = 12.sp)
+        OutlinedButton(onClick = onDeleteAccount, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.Red)) {
+            Text("Delete account")
         }
     }
 }
 
 @Composable
-fun HarborHeader(
-    onHome: () -> Unit,
-    onProfile: () -> Unit
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(Navy)
-            .padding(15.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            Modifier
-                .size(40.dp)
-                .background(Blue, RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("H", color = Color.White, fontSize = 27.sp,
-                fontWeight = FontWeight.Bold)
-        }
-
-        Text(
-            "Harbor",
-            color = Color.White,
-            fontSize = 23.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier
-                .weight(1f)
-                .clickable { onHome() }
-                .padding(start = 12.dp)
-        )
-
-        Text(
-            "Profile",
-            color = Color.White,
-            modifier = Modifier.clickable { onProfile() }
-        )
+private fun CommentsScreen(db: FirebaseFirestore, postId: String, uid: String, author: String, onBack: () -> Unit) {
+    var body by remember { mutableStateOf("") }
+    var comments by remember { mutableStateOf(listOf<Map<String, Any>>()) }
+    DisposableEffect(postId) {
+        val listener = db.collection("posts").document(postId).collection("comments")
+            .addSnapshotListener { snap, _ -> comments = snap?.documents.orEmpty().map { it.data.orEmpty() }.sortedBy { it["createdAt"] as? Long ?: 0L } }
+        onDispose { listener.remove() }
     }
-}
-
-@Composable
-fun HomeScreen(
-    user: FirebaseUser?,
-    onProfile: () -> Unit,
-    onLogout: () -> Unit
-) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(18.dp)
-    ) {
-        Text(
-            "Welcome to Harbor",
-            color = Navy,
-            fontSize = 27.sp,
-            fontWeight = FontWeight.Bold
-        )
-
-        Spacer(Modifier.height(8.dp))
-        Text(
-            if (user != null) "Signed in as ${user.email}"
-            else "Guest mode",
-            color = Muted
-        )
-
-        Spacer(Modifier.height(20.dp))
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = Color.White
-            )
-        ) {
-            Column(Modifier.padding(18.dp)) {
-                Text("Connect • Share • Discover",
-                    color = Navy, fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold)
-                Text(
-                    "Your Harbor social experience starts here.",
-                    color = Muted
-                )
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        TextButton(onClick = onBack) { Text("← Back to feed") }
+        Text("Comments", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(body, { body = it }, Modifier.weight(1f), placeholder = { Text("Write a comment") })
+            IconButton(onClick = {
+                if (body.isNotBlank()) db.collection("posts").document(postId).collection("comments").add(
+                    mapOf("uid" to uid, "author" to author, "body" to body.trim(), "createdAt" to System.currentTimeMillis())
+                ).addOnSuccessListener { body = "" }
+            }) { Text("➤") }
+        }
+        LazyColumn { items(comments) { item ->
+            Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(item["author"]?.toString().orEmpty(), fontWeight = FontWeight.Bold)
+                    Text(item["body"]?.toString().orEmpty())
+                }
             }
+        } }
+    }
+}
+
+@Composable
+private fun InboxScreen(db: FirebaseFirestore, uid: String, onOpen: (Map<String, Any>) -> Unit) {
+    var people by remember { mutableStateOf(listOf<Map<String, Any>>()) }
+    DisposableEffect(Unit) {
+        val listener = db.collection("users").addSnapshotListener { snap, _ ->
+            people = snap?.documents.orEmpty().map { it.data.orEmpty() }.filter { it["uid"] != uid }
         }
-
-        Spacer(Modifier.height(20.dp))
-
-        HomeItem("My Profile", "View and update your profile") {
-            onProfile()
-        }
-
-        HomeItem("Contact Us", "Get in touch with Harbor") {
-            onProfile()
-        }
-
-        HomeItem("Privacy Policy", "Learn how your data is handled") {
-            onProfile()
-        }
-
-        HomeItem("Terms & Conditions", "Read the app usage rules") {
-            onProfile()
-        }
-
-        if (user != null) {
-            Spacer(Modifier.height(20.dp))
-            OutlinedButton(
-                onClick = onLogout,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Logout", color = Color.Red)
+        onDispose { listener.remove() }
+    }
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Text("Messages", fontSize = 25.sp, fontWeight = FontWeight.Bold)
+        Text("Choose a Harbor member to start a conversation.", color = HarborMuted)
+        LazyColumn {
+            items(people) { person ->
+                Row(Modifier.fillMaxWidth().clickable { onOpen(person) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(person["displayName"]?.toString().orEmpty(), fontWeight = FontWeight.Bold)
+                        Text("@${person["username"] ?: ""}", color = HarborMuted)
+                    }
+                    Text("Open chat", color = HarborBlue)
+                }
+                HorizontalDivider()
             }
         }
     }
 }
 
 @Composable
-fun HomeItem(
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 5.dp)
-            .clickable { onClick() },
-        colors = CardDefaults.cardColors(
-            containerColor = Color.White
-        )
-    ) {
-        Column(Modifier.padding(16.dp)) {
-            Text(title, color = Navy,
-                fontWeight = FontWeight.Bold)
-            Text(subtitle, color = Muted, fontSize = 12.sp)
-        }
+private fun ChatScreen(db: FirebaseFirestore, uid: String, person: Map<String, Any>, onBack: () -> Unit) {
+    val other = person["uid"]?.toString().orEmpty()
+    val chatId = listOf(uid, other).sorted().joinToString("_")
+    var draft by remember { mutableStateOf("") }
+    var messages by remember { mutableStateOf(listOf<Map<String, Any>>()) }
+    DisposableEffect(chatId) {
+        val listener = db.collection("chats").document(chatId).collection("messages")
+            .addSnapshotListener { snap, _ -> messages = snap?.documents.orEmpty().map { it.data.orEmpty() }.sortedBy { it["createdAt"] as? Long ?: 0L } }
+        onDispose { listener.remove() }
     }
-}
-
-@Composable
-fun ProfileScreen(
-    name: String,
-    onName: (String) -> Unit,
-    username: String,
-    onUsername: (String) -> Unit,
-    bio: String,
-    onBio: (String) -> Unit,
-    email: String,
-    message: String,
-    onSave: () -> Unit,
-    onLogout: () -> Unit
-) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp)
-    ) {
-        Text("My Profile", fontSize = 27.sp,
-            color = Navy, fontWeight = FontWeight.Bold)
-
-        Spacer(Modifier.height(20.dp))
-
-        OutlinedTextField(
-            value = name,
-            onValueChange = onName,
-            label = { Text("Full Name") },
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = username,
-            onValueChange = onUsername,
-            label = { Text("Username") },
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = bio,
-            onValueChange = onBio,
-            label = { Text("Bio") },
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(Modifier.height(10.dp))
-        Text("Email: $email", color = Muted)
-
-        if (message.isNotBlank()) {
-            Text(message, color = Blue)
-        }
-
-        Spacer(Modifier.height(15.dp))
-        Button(
-            onClick = onSave,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Save Profile")
-        }
-
-        OutlinedButton(
-            onClick = onLogout,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Logout")
-        }
-    }
-}
-
-@Composable
-fun HarborBottomBar(
-    selected: String,
-    onHome: () -> Unit,
-    onProfile: () -> Unit
-) {
-    NavigationBar(containerColor = Color.White) {
-        NavigationBarItem(
-            selected = selected == "Home",
-            onClick = onHome,
-            icon = { Text("⌂", fontSize = 22.sp) },
-            label = { Text("Home") }
-        )
-        NavigationBarItem(
-            selected = selected == "Profile",
-            onClick = onProfile,
-            icon = { Text("●", fontSize = 22.sp) },
-            label = { Text("Profile") }
-        )
-    }
-}
-
-@Composable
-fun InformationScreen(
-    title: String,
-    onBack: () -> Unit
-) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp)
-    ) {
-        Text(
-            "← Back",
-            color = Blue,
-            modifier = Modifier.clickable { onBack() }
-        )
-
-        Spacer(Modifier.height(20.dp))
-        Text(title, color = Navy, fontSize = 27.sp,
-            fontWeight = FontWeight.Bold)
-
-        Spacer(Modifier.height(18.dp))
-
-        when (title) {
-            "Contact Us" -> {
-                InfoHeading("Harbor Social Network")
-                InfoText("Founder: Amit Chaudhary")
-                InfoText("Email: crackzoneexam@gmail.com")
-                InfoText(
-                    "For support, feedback or questions about Harbor, contact us through the official email address above."
-                )
-            }
-
-            "Privacy Policy" -> {
-                InfoHeading("1. Introduction")
-                InfoText(
-                    "Harbor is a social networking application. This policy explains how information may be collected, used and protected when you use the application."
-                )
-                InfoHeading("2. Information We Collect")
-                InfoText(
-                    "Account information such as name, username and email address may be stored to provide account and profile services. Information you choose to add to your profile may also be stored."
-                )
-                InfoHeading("3. How Information Is Used")
-                InfoText(
-                    "Information is used to create and manage accounts, provide app features, maintain security and respond to support requests."
-                )
-                InfoHeading("4. Storage and Security")
-                InfoText(
-                    "Harbor uses Firebase services for authentication and database storage. Reasonable measures are intended to protect account information. No online service can guarantee absolute security."
-                )
-                InfoHeading("5. Sharing")
-                InfoText(
-                    "Harbor does not intend to sell personal information. Information may be processed by service providers required to operate the application or disclosed when legally required."
-                )
-                InfoHeading("6. Data Deletion")
-                InfoText(
-                    "To request account or personal data deletion, contact crackzoneexam@gmail.com. Requests will be reviewed and handled subject to applicable legal requirements."
-                )
-                InfoHeading("7. Children's Privacy")
-                InfoText(
-                    "Harbor is not intended for children under the minimum age permitted to use the service in their region without required consent."
-                )
-                InfoHeading("8. Policy Updates")
-                InfoText(
-                    "This policy may be updated as Harbor develops. Updated terms will be made available in the application."
-                )
-                InfoHeading("Contact")
-                InfoText("crackzoneexam@gmail.com")
-            }
-
-            "Terms & Conditions" -> {
-                InfoHeading("1. Acceptance")
-                InfoText(
-                    "By accessing or using Harbor, you agree to these Terms & Conditions. If you do not agree, do not use the application."
-                )
-                InfoHeading("2. Account")
-                InfoText(
-                    "You are responsible for providing accurate account information and keeping your login credentials secure."
-                )
-                InfoHeading("3. User Conduct")
-                InfoText(
-                    "You must not post unlawful, abusive, threatening, misleading or infringing content, harass others, impersonate people or misuse the platform."
-                )
-                InfoHeading("4. User Content")
-                InfoText(
-                    "You remain responsible for content you submit. You must have the necessary rights and permissions to share it."
-                )
-                InfoHeading("5. Security")
-                InfoText(
-                    "Do not attempt to access another person's account, disrupt the service or bypass security controls."
-                )
-                InfoHeading("6. Account Suspension")
-                InfoText(
-                    "Accounts may be restricted or suspended where there is a serious violation of these terms or a security or legal concern."
-                )
-                InfoHeading("7. Service Changes")
-                InfoText(
-                    "Features may change, be limited or become unavailable as the application is developed."
-                )
-                InfoHeading("8. Disclaimer")
-                InfoText(
-                    "The application is provided on an as-available basis. To the extent permitted by law, no guarantee is made that the service will always be uninterrupted or error-free."
-                )
-                InfoHeading("9. Contact")
-                InfoText("crackzoneexam@gmail.com")
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        TextButton(onClick = onBack) { Text("← Messages") }
+        Text(person["displayName"]?.toString().orEmpty(), fontSize = 21.sp, fontWeight = FontWeight.Bold)
+        LazyColumn(Modifier.weight(1f), reverseLayout = false) {
+            items(messages) { msg ->
+                val mine = msg["senderId"] == uid
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
+                    Surface(color = if (mine) Color(0xFFDCE9FF) else Color.White, shape = RoundedCornerShape(14.dp)) {
+                        Column(Modifier.padding(10.dp)) {
+                            Text(msg["body"]?.toString().orEmpty())
+                            Text(if (mine) "You" else person["displayName"]?.toString().orEmpty(), fontSize = 10.sp, color = HarborMuted)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
             }
         }
-
-        Spacer(Modifier.height(25.dp))
-        Text(
-            "Harbor • Connect • Share • Discover",
-            color = Muted
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), placeholder = { Text("Message…") })
+            IconButton(onClick = {
+                if (draft.isNotBlank() && other.isNotBlank()) {
+                    db.collection("chats").document(chatId).collection("messages").add(
+                        mapOf("senderId" to uid, "receiverId" to other, "body" to draft.trim(), "createdAt" to System.currentTimeMillis())
+                    ).addOnSuccessListener { draft = "" }
+                }
+            }) { Text("➤") }
+        }
     }
 }
 
-@Composable
-fun InfoHeading(text: String) {
-    Text(
-        text,
-        color = Navy,
-        fontSize = 17.sp,
-        fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(top = 16.dp, bottom = 5.dp)
-    )
-}
-
-@Composable
-fun InfoText(text: String) {
-    Text(
-        text,
-        color = Ink,
-        fontSize = 14.sp,
-        lineHeight = 22.sp,
-        modifier = Modifier.padding(vertical = 4.dp)
-    )
-}
+private fun formatTime(time: Long): String =
+    if (time <= 0L) "" else SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date(time))
