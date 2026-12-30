@@ -4,12 +4,13 @@ package com.harbor.social
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,6 +21,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
 
 private val Navy = Color(0xFF09265D)
 private val Blue = Color(0xFF1769E8)
@@ -32,8 +37,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         window.statusBarColor = Navy.toArgb()
-        window.navigationBarColor = Color(0xFF071A40).toArgb()
-        window.decorView.systemUiVisibility = 0
+        window.navigationBarColor = Navy.toArgb()
 
         setContent {
             MaterialTheme {
@@ -45,178 +49,285 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun HarborApp() {
+    val auth = remember { FirebaseAuth.getInstance() }
+    val db = remember { FirebaseFirestore.getInstance() }
+
+    var user by remember { mutableStateOf(auth.currentUser) }
     var page by remember { mutableStateOf("Welcome") }
-    var selectedTab by remember { mutableStateOf("Home") }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
 
-    var darkMode by remember { mutableStateOf(false) }
-    var notifications by remember { mutableStateOf(true) }
-    var privateAccount by remember { mutableStateOf(false) }
-    var onlineStatus by remember { mutableStateOf(true) }
-    var messageRequests by remember { mutableStateOf(true) }
-    var biometric by remember { mutableStateOf(false) }
-    var dataSaver by remember { mutableStateOf(false) }
-
+    var name by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
 
-    val background = if (darkMode) Color(0xFF101827) else LightBg
-    val cardColor = if (darkMode) Color(0xFF1C293C) else Color.White
-    val textColor = if (darkMode) Color.White else Ink
+    var profileName by remember { mutableStateOf("") }
+    var profileUsername by remember { mutableStateOf("") }
+    var profileBio by remember { mutableStateOf("") }
 
-    fun navigate(destination: String) {
-        page = destination
+    DisposableEffect(auth) {
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            user = firebaseAuth.currentUser
+            if (firebaseAuth.currentUser != null) {
+                page = "Home"
+            } else if (page == "Home" || page == "Profile") {
+                page = "Welcome"
+            }
+        }
+        auth.addAuthStateListener(listener)
+        onDispose { auth.removeAuthStateListener(listener) }
+    }
+
+    fun loadProfile(firebaseUser: FirebaseUser) {
+        db.collection("users")
+            .document(firebaseUser.uid)
+            .get()
+            .addOnSuccessListener { doc ->
+                profileName = doc.getString("displayName")
+                    ?: firebaseUser.displayName ?: ""
+                profileUsername = doc.getString("username") ?: ""
+                profileBio = doc.getString("bio") ?: ""
+            }
+    }
+
+    fun saveProfile(firebaseUser: FirebaseUser) {
+        val data = hashMapOf(
+            "uid" to firebaseUser.uid,
+            "displayName" to profileName,
+            "username" to profileUsername,
+            "email" to (firebaseUser.email ?: ""),
+            "bio" to profileBio,
+            "updatedAt" to System.currentTimeMillis()
+        )
+
+        db.collection("users")
+            .document(firebaseUser.uid)
+            .set(data, SetOptions.merge())
+            .addOnSuccessListener {
+                message = "Profile updated successfully."
+            }
+            .addOnFailureListener {
+                message = it.localizedMessage ?: "Profile update failed."
+            }
+    }
+
+    fun register() {
+        if (name.isBlank() || username.isBlank() ||
+            email.isBlank() || password.length < 6
+        ) {
+            message = "Fill all fields. Password must be at least 6 characters."
+            return
+        }
+
+        busy = true
+        message = ""
+
+        auth.createUserWithEmailAndPassword(email.trim(), password)
+            .addOnCompleteListener { task ->
+                busy = false
+                if (task.isSuccessful) {
+                    val newUser = auth.currentUser
+                    if (newUser != null) {
+                        val data = hashMapOf(
+                            "uid" to newUser.uid,
+                            "displayName" to name.trim(),
+                            "username" to username.trim(),
+                            "email" to email.trim(),
+                            "bio" to "",
+                            "photoUrl" to "",
+                            "isPrivate" to false,
+                            "createdAt" to System.currentTimeMillis()
+                        )
+
+                        db.collection("users")
+                            .document(newUser.uid)
+                            .set(data)
+                            .addOnSuccessListener {
+                                profileName = name.trim()
+                                profileUsername = username.trim()
+                                profileBio = ""
+                                message = "Account created successfully."
+                                page = "Home"
+                            }
+                            .addOnFailureListener {
+                                message = "Account created, but profile save failed: ${it.localizedMessage}"
+                                page = "Home"
+                            }
+                    }
+                } else {
+                    message = task.exception?.localizedMessage
+                        ?: "Registration failed."
+                }
+            }
+    }
+
+    fun login() {
+        if (email.isBlank() || password.isBlank()) {
+            message = "Enter email and password."
+            return
+        }
+
+        busy = true
+        message = ""
+
+        auth.signInWithEmailAndPassword(email.trim(), password)
+            .addOnCompleteListener { task ->
+                busy = false
+                if (task.isSuccessful) {
+                    auth.currentUser?.let { loadProfile(it) }
+                    page = "Home"
+                } else {
+                    message = task.exception?.localizedMessage
+                        ?: "Login failed."
+                }
+            }
+    }
+
+    fun resetPassword() {
+        if (email.isBlank()) {
+            message = "Enter your email address first."
+            return
+        }
+
+        busy = true
+        auth.sendPasswordResetEmail(email.trim())
+            .addOnCompleteListener { task ->
+                busy = false
+                message = if (task.isSuccessful) {
+                    "Password reset email sent. Check your inbox."
+                } else {
+                    task.exception?.localizedMessage ?: "Could not send reset email."
+                }
+            }
+    }
+
+    LaunchedEffect(user?.uid) {
+        user?.let { loadProfile(it) }
     }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = background
+        color = LightBg
     ) {
-        when (page) {
-            "Welcome" -> WelcomeScreen(
-                onSkip = { navigate("Home") },
-                onLogin = { navigate("Login") },
-                onSignup = { navigate("Signup") }
-            )
+        Column(Modifier.fillMaxSize()) {
 
-            "Login" -> AuthScreen(
-                title = "Welcome Back!",
-                subtitle = "Login to your Harbor account",
-                username = email,
-                onUsername = { email = it },
-                password = password,
-                onPassword = { password = it },
-                buttonText = "Login",
-                onSubmit = { navigate("Home") },
-                onOther = { navigate("Signup") },
-                otherText = "Create New Account",
-                onBack = { navigate("Welcome") }
-            )
+            if (page !in listOf("Welcome", "Login", "Signup")) {
+                HarborHeader(
+                    onHome = { page = "Home" },
+                    onProfile = { page = "Profile" }
+                )
+            }
 
-            "Signup" -> AuthScreen(
-                title = "Join Harbor",
-                subtitle = "Create your new account",
-                username = username,
-                onUsername = { username = it },
-                password = password,
-                onPassword = { password = it },
-                buttonText = "Create Account",
-                onSubmit = { navigate("Home") },
-                onOther = { navigate("Login") },
-                otherText = "Already have an account? Login",
-                onBack = { navigate("Welcome") }
-            )
+            Box(Modifier.weight(1f)) {
+                when (page) {
+                    "Welcome" -> WelcomeScreen(
+                        onLogin = { message = ""; page = "Login" },
+                        onSignup = { message = ""; page = "Signup" },
+                        onGuest = { page = "Home" }
+                    )
 
-            else -> {
-                Column(Modifier.fillMaxSize()) {
-                    if (page != "Settings" &&
-                        page != "About" &&
-                        page != "Privacy" &&
-                        page != "Terms"
-                    ) {
-                        HarborHeader(
-                            onSearch = { navigate("Search") },
-                            onMessages = { navigate("Messages") }
-                        )
-                    }
+                    "Login" -> AuthScreen(
+                        title = "Welcome Back",
+                        subtitle = "Login to your Harbor account",
+                        email = email,
+                        onEmail = { email = it },
+                        password = password,
+                        onPassword = { password = it },
+                        busy = busy,
+                        message = message,
+                        buttonText = "Login",
+                        onSubmit = { login() },
+                        onOther = { message = ""; page = "Signup" },
+                        otherText = "Create New Account",
+                        onReset = { resetPassword() },
+                        onBack = { page = "Welcome" }
+                    )
 
-                    Box(Modifier.weight(1f)) {
-                        when (page) {
-                            "Home" -> HomeScreen(
-                                cardColor, textColor,
-                                onProfile = { navigate("Profile") }
-                            )
+                    "Signup" -> SignupScreen(
+                        name = name,
+                        onName = { name = it },
+                        username = username,
+                        onUsername = { username = it },
+                        email = email,
+                        onEmail = { email = it },
+                        password = password,
+                        onPassword = { password = it },
+                        busy = busy,
+                        message = message,
+                        onSubmit = { register() },
+                        onLogin = { message = ""; page = "Login" },
+                        onBack = { page = "Welcome" }
+                    )
 
-                            "Search" -> SearchScreen(cardColor, textColor)
-
-                            "Messages" -> MessagesScreen(cardColor, textColor)
-
-                            "Profile" -> ProfileScreen(
-                                cardColor, textColor,
-                                onSettings = { navigate("Settings") },
-                                onAbout = { navigate("About") },
-                                onSaved = { navigate("Saved") }
-                            )
-
-                            "Settings" -> SettingsScreen(
-                                cardColor, textColor,
-                                darkMode, { darkMode = it },
-                                notifications, { notifications = it },
-                                privateAccount, { privateAccount = it },
-                                onlineStatus, { onlineStatus = it },
-                                messageRequests, { messageRequests = it },
-                                biometric, { biometric = it },
-                                dataSaver, { dataSaver = it },
-                                onBack = { navigate("Profile") },
-                                onAbout = { navigate("About") },
-                                onPrivacy = { navigate("Privacy") },
-                                onTerms = { navigate("Terms") }
-                            )
-
-                            "About" -> InformationScreen(
-                                "About Harbor",
-                                cardColor, textColor,
-                                onBack = { navigate("Settings") }
-                            )
-
-                            "Privacy" -> InformationScreen(
-                                "Privacy Policy",
-                                cardColor, textColor,
-                                onBack = { navigate("Settings") }
-                            )
-
-                            "Terms" -> InformationScreen(
-                                "Terms & Conditions",
-                                cardColor, textColor,
-                                onBack = { navigate("Settings") }
-                            )
-
-                            "Saved" -> SimpleScreen(
-                                "Saved Posts",
-                                "Your saved posts will appear here.",
-                                cardColor, textColor
-                            )
-
-                            else -> HomeScreen(
-                                cardColor, textColor,
-                                onProfile = { navigate("Profile") }
-                            )
+                    "Home" -> HomeScreen(
+                        user = user,
+                        onProfile = { page = "Profile" },
+                        onLogout = {
+                            auth.signOut()
+                            message = "You have logged out."
+                            page = "Welcome"
                         }
-                    }
+                    )
 
-                    if (page !in listOf(
-                            "Settings", "About", "Privacy", "Terms"
-                        )
-                    ) {
-                        HarborBottomBar(
-                            selectedTab = selectedTab,
-                            onSelect = {
-                                selectedTab = it
-                                navigate(it)
-                            }
-                        )
-                    }
+                    "Profile" -> ProfileScreen(
+                        name = profileName,
+                        onName = { profileName = it },
+                        username = profileUsername,
+                        onUsername = { profileUsername = it },
+                        bio = profileBio,
+                        onBio = { profileBio = it },
+                        email = user?.email ?: "",
+                        message = message,
+                        onSave = {
+                            user?.let { saveProfile(it) }
+                        },
+                        onLogout = {
+                            auth.signOut()
+                            page = "Welcome"
+                        }
+                    )
+
+                    "Contact" -> InformationScreen(
+                        title = "Contact Us",
+                        onBack = { page = "Home" }
+                    )
+
+                    "Privacy" -> InformationScreen(
+                        title = "Privacy Policy",
+                        onBack = { page = "Home" }
+                    )
+
+                    "Terms" -> InformationScreen(
+                        title = "Terms & Conditions",
+                        onBack = { page = "Home" }
+                    )
                 }
+            }
+
+            if (page in listOf("Home", "Profile")) {
+                HarborBottomBar(
+                    selected = page,
+                    onHome = { page = "Home" },
+                    onProfile = { page = "Profile" }
+                )
             }
         }
     }
 }
 
 @Composable
-fun HarborLogo(size: Int = 48) {
+fun HarborLogo() {
     Box(
-        modifier = Modifier
-            .size(size.dp)
-            .background(
-                Blue,
-                RoundedCornerShape((size / 3).dp)
-            ),
+        Modifier
+            .size(92.dp)
+            .background(Navy, RoundedCornerShape(25.dp)),
         contentAlignment = Alignment.Center
     ) {
         Text(
             "H",
             color = Color.White,
-            fontSize = (size * 0.62).sp,
+            fontSize = 62.sp,
             fontWeight = FontWeight.ExtraBold
         )
     }
@@ -224,104 +335,63 @@ fun HarborLogo(size: Int = 48) {
 
 @Composable
 fun WelcomeScreen(
-    onSkip: () -> Unit,
     onLogin: () -> Unit,
-    onSignup: () -> Unit
+    onSignup: () -> Unit,
+    onGuest: () -> Unit
 ) {
-    Box(
-        modifier = Modifier
+    Column(
+        Modifier
             .fillMaxSize()
             .background(Navy)
+            .verticalScroll(rememberScrollState())
+            .padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
+        HarborLogo()
+        Spacer(Modifier.height(20.dp))
+
         Text(
-            "Skip",
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .clickable { onSkip() }
-                .padding(22.dp),
+            "Harbor",
             color = Color.White,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.SemiBold
+            fontSize = 40.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
+        Text(
+            "SOCIAL NETWORK",
+            color = Color(0xFFB9D5FF),
+            letterSpacing = 4.sp
         )
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.Center)
-                .padding(horizontal = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+        Spacer(Modifier.height(20.dp))
+        Text(
+            "Connect • Share • Discover",
+            color = Color.White,
+            fontSize = 17.sp
+        )
+
+        Spacer(Modifier.height(40.dp))
+
+        Button(
+            onClick = onSignup,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color.White,
+                contentColor = Navy
+            )
         ) {
-            HarborLogo(112)
+            Text("Create New Account")
+        }
 
-            Spacer(Modifier.height(20.dp))
+        OutlinedButton(
+            onClick = onLogin,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Login", color = Color.White)
+        }
 
-            Text(
-                "Harbor",
-                fontSize = 42.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White
-            )
-
-            Text(
-                "SOCIAL NETWORK",
-                color = Color(0xFFB9D5FF),
-                fontSize = 13.sp,
-                letterSpacing = 4.sp
-            )
-
-            Spacer(Modifier.height(22.dp))
-
-            Text(
-                "Connect • Share • Discover",
-                color = Color.White,
-                fontSize = 17.sp
-            )
-
-            Spacer(Modifier.height(12.dp))
-
-            Text(
-                "Discover people, share your moments\nand build meaningful connections.",
-                color = Color(0xFFD1DDF2),
-                fontSize = 14.sp,
-                lineHeight = 22.sp
-            )
-
-            Spacer(Modifier.height(55.dp))
-
-            Button(
-                onClick = onSignup,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp),
-                shape = RoundedCornerShape(30.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color.White,
-                    contentColor = Navy
-                )
-            ) {
-                Text("Create New Account", fontSize = 16.sp)
-            }
-
-            Spacer(Modifier.height(14.dp))
-
-            OutlinedButton(
-                onClick = onLogin,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp),
-                shape = RoundedCornerShape(30.dp),
-                border = BorderStroke(1.dp, Color.White)
-            ) {
-                Text("Login", color = Color.White, fontSize = 16.sp)
-            }
-
-            Spacer(Modifier.height(18.dp))
-
-            Text(
-                "By continuing, you agree to our Terms & Privacy Policy.",
-                color = Color(0xFFB9C9E0),
-                fontSize = 11.sp
-            )
+        TextButton(onClick = onGuest) {
+            Text("Continue as Guest", color = Color.White)
         }
     }
 }
@@ -330,723 +400,418 @@ fun WelcomeScreen(
 fun AuthScreen(
     title: String,
     subtitle: String,
-    username: String,
-    onUsername: (String) -> Unit,
+    email: String,
+    onEmail: (String) -> Unit,
     password: String,
     onPassword: (String) -> Unit,
+    busy: Boolean,
+    message: String,
     buttonText: String,
     onSubmit: () -> Unit,
     onOther: () -> Unit,
     otherText: String,
+    onReset: () -> Unit,
     onBack: () -> Unit
 ) {
     Column(
-        modifier = Modifier
+        Modifier
             .fillMaxSize()
-            .background(LightBg)
             .verticalScroll(rememberScrollState())
-            .padding(25.dp),
+            .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
             "← Back",
+            color = Blue,
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onBack() },
-            color = Blue
+                .clickable { onBack() }
         )
 
-        Spacer(Modifier.height(55.dp))
-        HarborLogo(80)
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(30.dp))
+        HarborLogo()
+        Spacer(Modifier.height(18.dp))
 
-        Text(
-            title,
-            fontSize = 29.sp,
-            fontWeight = FontWeight.Bold,
-            color = Navy
-        )
-
+        Text(title, fontSize = 28.sp, color = Navy,
+            fontWeight = FontWeight.Bold)
         Text(subtitle, color = Muted)
 
-        Spacer(Modifier.height(35.dp))
+        Spacer(Modifier.height(28.dp))
 
         OutlinedTextField(
-            value = username,
-            onValueChange = onUsername,
+            value = email,
+            onValueChange = onEmail,
             label = { Text("Email address") },
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
             singleLine = true
         )
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
 
         OutlinedTextField(
             value = password,
             onValueChange = onPassword,
             label = { Text("Password") },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
             visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
 
-        Spacer(Modifier.height(24.dp))
+        TextButton(onClick = onReset) {
+            Text("Forgot Password?")
+        }
+
+        if (message.isNotBlank()) {
+            Text(message, color = Color(0xFFB3261E))
+            Spacer(Modifier.height(8.dp))
+        }
 
         Button(
             onClick = onSubmit,
+            enabled = !busy,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
-            shape = RoundedCornerShape(14.dp)
+                .height(52.dp)
         ) {
-            Text(buttonText)
+            if (busy) CircularProgressIndicator(
+                modifier = Modifier.size(22.dp),
+                color = Color.White
+            ) else Text(buttonText)
         }
+
+        Spacer(Modifier.height(16.dp))
+        Text(otherText, color = Blue,
+            modifier = Modifier.clickable { onOther() })
+    }
+}
+
+@Composable
+fun SignupScreen(
+    name: String,
+    onName: (String) -> Unit,
+    username: String,
+    onUsername: (String) -> Unit,
+    email: String,
+    onEmail: (String) -> Unit,
+    password: String,
+    onPassword: (String) -> Unit,
+    busy: Boolean,
+    message: String,
+    onSubmit: () -> Unit,
+    onLogin: () -> Unit,
+    onBack: () -> Unit
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(22.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            "← Back",
+            color = Blue,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onBack() }
+        )
+
+        Spacer(Modifier.height(20.dp))
+        HarborLogo()
+        Text("Create Account", fontSize = 27.sp,
+            fontWeight = FontWeight.Bold, color = Navy)
 
         Spacer(Modifier.height(20.dp))
 
-        Text(
-            otherText,
-            color = Blue,
-            modifier = Modifier.clickable { onOther() }
+        OutlinedTextField(
+            value = name,
+            onValueChange = onName,
+            label = { Text("Full Name") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
         )
+        OutlinedTextField(
+            value = username,
+            onValueChange = onUsername,
+            label = { Text("Username") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+        OutlinedTextField(
+            value = email,
+            onValueChange = onEmail,
+            label = { Text("Email Address") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+        OutlinedTextField(
+            value = password,
+            onValueChange = onPassword,
+            label = { Text("Password (minimum 6 characters)") },
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true
+        )
+
+        if (message.isNotBlank()) {
+            Text(message, color = Color.Red)
+        }
+
+        Spacer(Modifier.height(15.dp))
+        Button(
+            onClick = onSubmit,
+            enabled = !busy,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+        ) {
+            if (busy) CircularProgressIndicator(
+                modifier = Modifier.size(22.dp),
+                color = Color.White
+            ) else Text("Create Account")
+        }
+
+        TextButton(onClick = onLogin) {
+            Text("Already have an account? Login")
+        }
     }
 }
 
 @Composable
 fun HarborHeader(
-    onSearch: () -> Unit,
-    onMessages: () -> Unit
+    onHome: () -> Unit,
+    onProfile: () -> Unit
 ) {
     Row(
-        modifier = Modifier
+        Modifier
             .fillMaxWidth()
             .background(Navy)
-            .padding(horizontal = 17.dp, vertical = 12.dp),
+            .padding(15.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        HarborLogo(39)
-
-        Spacer(Modifier.width(10.dp))
+        Box(
+            Modifier
+                .size(40.dp)
+                .background(Blue, RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("H", color = Color.White, fontSize = 27.sp,
+                fontWeight = FontWeight.Bold)
+        }
 
         Text(
             "Harbor",
             color = Color.White,
             fontSize = 23.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .clickable { onHome() }
+                .padding(start = 12.dp)
         )
 
         Text(
-            "♡",
+            "Profile",
             color = Color.White,
-            fontSize = 28.sp,
-            modifier = Modifier.clickable { onMessages() }
-        )
-
-        Spacer(Modifier.width(20.dp))
-
-        Text(
-            "⌕",
-            color = Color.White,
-            fontSize = 28.sp,
-            modifier = Modifier.clickable { onSearch() }
+            modifier = Modifier.clickable { onProfile() }
         )
     }
 }
 
 @Composable
 fun HomeScreen(
-    cardColor: Color,
-    textColor: Color,
-    onProfile: () -> Unit
+    user: FirebaseUser?,
+    onProfile: () -> Unit,
+    onLogout: () -> Unit
 ) {
-    val stories = listOf(
-        "Your Story", "Rahul", "Priya",
-        "Aman", "Neha", "Rohit"
-    )
-
-    val posts = listOf(
-        "harbor_official" to
-                "Welcome to Harbor! Connect, share and discover new people.",
-        "rahul_verma" to
-                "Beautiful moments make beautiful memories. ✨",
-        "priya_sharma" to
-                "Keep learning, keep growing! 🌸"
-    )
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 16.dp)
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(18.dp)
     ) {
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(cardColor)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(vertical = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(15.dp)
-            ) {
-                stories.forEachIndexed { index, name ->
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(59.dp)
-                                .background(
-                                    if (index == 0) Blue
-                                    else Color(0xFFE5EAF5),
-                                    CircleShape
-                                )
-                                .border(
-                                    2.dp,
-                                    if (index == 0) Blue
-                                    else Color(0xFFE34D91),
-                                    CircleShape
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                if (index == 0) "+" else name.take(1),
-                                color = if (index == 0) Color.White else Navy,
-                                fontSize = 23.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+        Text(
+            "Welcome to Harbor",
+            color = Navy,
+            fontSize = 27.sp,
+            fontWeight = FontWeight.Bold
+        )
 
-                        Spacer(Modifier.height(5.dp))
-                        Text(name, fontSize = 12.sp, color = textColor)
-                    }
-                }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (user != null) "Signed in as ${user.email}"
+            else "Guest mode",
+            color = Muted
+        )
+
+        Spacer(Modifier.height(20.dp))
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = Color.White
+            )
+        ) {
+            Column(Modifier.padding(18.dp)) {
+                Text("Connect • Share • Discover",
+                    color = Navy, fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold)
+                Text(
+                    "Your Harbor social experience starts here.",
+                    color = Muted
+                )
             }
         }
 
-        item {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp)
-                    .clickable { onProfile() },
-                colors = CardDefaults.cardColors(
-                    containerColor = cardColor
-                ),
-                shape = RoundedCornerShape(18.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(15.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Avatar("A", 42)
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        "What's on your mind?",
-                        color = Muted,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text("＋", color = Blue, fontSize = 25.sp)
-                }
+        Spacer(Modifier.height(20.dp))
 
-                HorizontalDivider(color = LightBg)
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(13.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    Text("▣ Photo", color = Blue)
-                    Text("▶ Video", color = Color(0xFFE34D55))
-                    Text("◉ Poll", color = Color(0xFF8C55DC))
-                }
-            }
+        HomeItem("My Profile", "View and update your profile") {
+            onProfile()
         }
 
-        items(posts) { post ->
-            PostCard(post.first, post.second, cardColor, textColor)
+        HomeItem("Contact Us", "Get in touch with Harbor") {
+            onProfile()
+        }
+
+        HomeItem("Privacy Policy", "Learn how your data is handled") {
+            onProfile()
+        }
+
+        HomeItem("Terms & Conditions", "Read the app usage rules") {
+            onProfile()
+        }
+
+        if (user != null) {
+            Spacer(Modifier.height(20.dp))
+            OutlinedButton(
+                onClick = onLogout,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Logout", color = Color.Red)
+            }
         }
     }
 }
 
 @Composable
-fun PostCard(
-    name: String,
-    content: String,
-    cardColor: Color,
-    textColor: Color
+fun HomeItem(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
 ) {
-    var liked by remember { mutableStateOf(false) }
-
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        colors = CardDefaults.cardColors(containerColor = cardColor),
-        shape = RoundedCornerShape(18.dp)
-    ) {
-        Column(Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Avatar(name.take(1).uppercase(), 42)
-
-                Spacer(Modifier.width(10.dp))
-
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        name,
-                        color = textColor,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text("India • Recently", color = Muted, fontSize = 11.sp)
-                }
-
-                Text("•••", color = Muted)
-            }
-
-            Spacer(Modifier.height(15.dp))
-
-            Text(
-                content,
-                color = textColor,
-                fontSize = 15.sp,
-                lineHeight = 23.sp
-            )
-
-            Spacer(Modifier.height(14.dp))
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(155.dp)
-                    .background(
-                        Color(0xFFE4EBF8),
-                        RoundedCornerShape(12.dp)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("Harbor Social Post", color = Muted)
-            }
-
-            Spacer(Modifier.height(13.dp))
-
-            HorizontalDivider(color = LightBg)
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    if (liked) "♥ Liked" else "♡ Like",
-                    color = if (liked) Color.Red else textColor,
-                    modifier = Modifier.clickable { liked = !liked }
-                )
-                Text("◯ Comment", color = textColor)
-                Text("➤ Share", color = textColor)
-            }
-        }
-    }
-}
-
-@Composable
-fun Avatar(letter: String, size: Int) {
-    Box(
-        modifier = Modifier
-            .size(size.dp)
-            .background(Color(0xFFE1E9F8), CircleShape),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            letter,
-            color = Navy,
-            fontSize = (size / 2.4).sp,
-            fontWeight = FontWeight.Bold
+            .padding(vertical = 5.dp)
+            .clickable { onClick() },
+        colors = CardDefaults.cardColors(
+            containerColor = Color.White
         )
-    }
-}
-
-@Composable
-fun HarborBottomBar(
-    selectedTab: String,
-    onSelect: (String) -> Unit
-) {
-    val tabs = listOf(
-        "Home" to "⌂",
-        "Search" to "⌕",
-        "Create" to "+",
-        "Messages" to "✉",
-        "Profile" to "◉"
-    )
-
-    NavigationBar(
-        containerColor = Color.White,
-        contentColor = Navy
     ) {
-        tabs.forEach { (name, symbol) ->
-            NavigationBarItem(
-                selected = selectedTab == name,
-                onClick = {
-                    if (name != "Create") onSelect(name)
-                    else onSelect("Profile")
-                },
-                icon = {
-                    Text(symbol, fontSize = 23.sp)
-                },
-                label = {
-                    Text(name, fontSize = 10.sp)
-                },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = Blue,
-                    selectedTextColor = Blue,
-                    indicatorColor = Color(0xFFE5EDFF),
-                    unselectedIconColor = Muted,
-                    unselectedTextColor = Muted
-                )
-            )
-        }
-    }
-}
-
-@Composable
-fun SearchScreen(cardColor: Color, textColor: Color) {
-    var query by remember { mutableStateOf("") }
-
-    Column(Modifier.padding(18.dp)) {
-        Text("Explore Harbor", fontSize = 25.sp,
-            fontWeight = FontWeight.Bold, color = textColor)
-
-        Spacer(Modifier.height(16.dp))
-
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text("Search people and posts") },
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(25.dp),
-            singleLine = true
-        )
-
-        Spacer(Modifier.height(22.dp))
-        Text("Discover", color = textColor, fontSize = 19.sp,
-            fontWeight = FontWeight.Bold)
-
-        listOf("People", "Popular Posts", "Communities", "Trending")
-            .forEach {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 5.dp),
-                    colors = CardDefaults.cardColors(containerColor = cardColor)
-                ) {
-                    Text(
-                        "⌕   $it",
-                        modifier = Modifier.padding(18.dp),
-                        color = textColor
-                    )
-                }
-            }
-    }
-}
-
-@Composable
-fun MessagesScreen(cardColor: Color, textColor: Color) {
-    Column(Modifier.padding(18.dp)) {
-        Text("Messages", fontSize = 26.sp,
-            fontWeight = FontWeight.Bold, color = textColor)
-
-        Spacer(Modifier.height(18.dp))
-
-        listOf("Rahul", "Priya", "Aman", "Neha").forEach {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp)
-                    .background(cardColor, RoundedCornerShape(14.dp))
-                    .padding(13.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Avatar(it.take(1), 45)
-                Spacer(Modifier.width(13.dp))
-                Column {
-                    Text(it, color = textColor, fontWeight = FontWeight.Bold)
-                    Text("Start a conversation", color = Muted, fontSize = 12.sp)
-                }
-            }
+        Column(Modifier.padding(16.dp)) {
+            Text(title, color = Navy,
+                fontWeight = FontWeight.Bold)
+            Text(subtitle, color = Muted, fontSize = 12.sp)
         }
     }
 }
 
 @Composable
 fun ProfileScreen(
-    cardColor: Color,
-    textColor: Color,
-    onSettings: () -> Unit,
-    onAbout: () -> Unit,
-    onSaved: () -> Unit
+    name: String,
+    onName: (String) -> Unit,
+    username: String,
+    onUsername: (String) -> Unit,
+    bio: String,
+    onBio: (String) -> Unit,
+    email: String,
+    message: String,
+    onSave: () -> Unit,
+    onLogout: () -> Unit
 ) {
     Column(
-        modifier = Modifier
+        Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
+            .padding(20.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Navy)
-                .padding(25.dp)
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth()) {
-                Avatar("A", 85)
-                Spacer(Modifier.height(12.dp))
-                Text("Amit Chaudhary", color = Color.White,
-                    fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text("@amitchaudhary", color = Color(0xFFBDD3F5))
-            }
-        }
-
-        Spacer(Modifier.height(15.dp))
-
-        val options = listOf(
-            "My Profile",
-            "Saved Posts",
-            "My Groups",
-            "My Pages",
-            "Settings",
-            "About Harbor",
-            "Privacy Policy",
-            "Terms & Conditions",
-            "Contact Us",
-            "Logout"
-        )
-
-        options.forEach { option ->
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 13.dp, vertical = 4.dp)
-                    .clickable {
-                        when (option) {
-                            "Settings" -> onSettings()
-                            "About Harbor" -> onAbout()
-                            "Saved Posts" -> onSaved()
-                        }
-                    },
-                colors = CardDefaults.cardColors(containerColor = cardColor),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(
-                    "  ${when (option) {
-                        "Settings" -> "⚙"
-                        "Saved Posts" -> "▣"
-                        "Logout" -> "⇥"
-                        else -> "●"
-                    }}     $option",
-                    modifier = Modifier.padding(15.dp),
-                    color = if (option == "Logout") Color.Red else textColor,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun SettingsScreen(
-    cardColor: Color,
-    textColor: Color,
-    darkMode: Boolean,
-    onDarkMode: (Boolean) -> Unit,
-    notifications: Boolean,
-    onNotifications: (Boolean) -> Unit,
-    privateAccount: Boolean,
-    onPrivateAccount: (Boolean) -> Unit,
-    onlineStatus: Boolean,
-    onOnlineStatus: (Boolean) -> Unit,
-    messageRequests: Boolean,
-    onMessageRequests: (Boolean) -> Unit,
-    biometric: Boolean,
-    onBiometric: (Boolean) -> Unit,
-    dataSaver: Boolean,
-    onDataSaver: (Boolean) -> Unit,
-    onBack: () -> Unit,
-    onAbout: () -> Unit,
-    onPrivacy: () -> Unit,
-    onTerms: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp)
-    ) {
-        Text(
-            "← Back",
-            color = Blue,
-            modifier = Modifier.clickable { onBack() }
-        )
-
-        Spacer(Modifier.height(16.dp))
-
-        Text(
-            "Settings",
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Bold,
-            color = textColor
-        )
-
-        Text("Manage your Harbor experience", color = Muted)
+        Text("My Profile", fontSize = 27.sp,
+            color = Navy, fontWeight = FontWeight.Bold)
 
         Spacer(Modifier.height(20.dp))
 
-        SettingHeading("ACCOUNT")
-
-        SettingItem("Edit Profile", "Manage your personal information", cardColor, textColor)
-        SettingItem("Change Password", "Update your account password", cardColor, textColor)
-
-        SettingHeading("PREFERENCES")
-
-        SettingSwitch("Dark Mode", "Use a darker interface",
-            darkMode, onDarkMode, cardColor, textColor)
-
-        SettingSwitch("Notifications", "Receive app notifications",
-            notifications, onNotifications, cardColor, textColor)
-
-        SettingSwitch("Private Account", "Control who can see your profile",
-            privateAccount, onPrivateAccount, cardColor, textColor)
-
-        SettingSwitch("Online Status", "Show when you are active",
-            onlineStatus, onOnlineStatus, cardColor, textColor)
-
-        SettingHeading("PRIVACY & SECURITY")
-
-        SettingSwitch("Message Requests", "Allow message requests",
-            messageRequests, onMessageRequests, cardColor, textColor)
-
-        SettingSwitch("Biometric Lock", "Fingerprint or device authentication",
-            biometric, onBiometric, cardColor, textColor)
-
-        SettingSwitch("Data Saver", "Reduce data usage",
-            dataSaver, onDataSaver, cardColor, textColor)
-
-        SettingHeading("APP SETTINGS")
-
-        SettingItem("Language", "English", cardColor, textColor)
-        SettingItem("App Theme", "System appearance", cardColor, textColor)
-        SettingItem("Storage & Cache", "Manage app storage", cardColor, textColor)
-        SettingItem("Blocked Accounts", "Manage blocked users", cardColor, textColor)
-
-        SettingHeading("INFORMATION")
-
-        SettingItem("About Harbor", "App information and founder", cardColor, textColor,
-            onClick = onAbout)
-
-        SettingItem("Privacy Policy", "Your privacy and data",
-            cardColor, textColor, onClick = onPrivacy)
-
-        SettingItem("Terms & Conditions", "App usage conditions",
-            cardColor, textColor, onClick = onTerms)
-
-        SettingItem("Check for Updates", "Current version: 2.0.0",
-            cardColor, textColor)
-
-        Spacer(Modifier.height(22.dp))
-
-        Text(
-            "Harbor v2.0.0\n© 2026 Harbor. All Rights Reserved.",
-            color = Muted,
-            modifier = Modifier.fillMaxWidth(),
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        OutlinedTextField(
+            value = name,
+            onValueChange = onName,
+            label = { Text("Full Name") },
+            modifier = Modifier.fillMaxWidth()
         )
-    }
-}
+        OutlinedTextField(
+            value = username,
+            onValueChange = onUsername,
+            label = { Text("Username") },
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = bio,
+            onValueChange = onBio,
+            label = { Text("Bio") },
+            modifier = Modifier.fillMaxWidth()
+        )
 
-@Composable
-fun SettingHeading(title: String) {
-    Text(
-        title,
-        color = Blue,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 1.2.sp,
-        modifier = Modifier.padding(top = 20.dp, bottom = 9.dp)
-    )
-}
+        Spacer(Modifier.height(10.dp))
+        Text("Email: $email", color = Muted)
 
-@Composable
-fun SettingSwitch(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onChange: (Boolean) -> Unit,
-    cardColor: Color,
-    textColor: Color
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        colors = CardDefaults.cardColors(containerColor = cardColor),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 13.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically
+        if (message.isNotBlank()) {
+            Text(message, color = Blue)
+        }
+
+        Spacer(Modifier.height(15.dp))
+        Button(
+            onClick = onSave,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(title, color = textColor, fontWeight = FontWeight.SemiBold)
-                Text(subtitle, color = Muted, fontSize = 11.sp)
-            }
+            Text("Save Profile")
+        }
 
-            Switch(checked = checked, onCheckedChange = onChange)
+        OutlinedButton(
+            onClick = onLogout,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Logout")
         }
     }
 }
 
 @Composable
-fun SettingItem(
-    title: String,
-    subtitle: String,
-    cardColor: Color,
-    textColor: Color,
-    onClick: () -> Unit = {}
+fun HarborBottomBar(
+    selected: String,
+    onHome: () -> Unit,
+    onProfile: () -> Unit
 ) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .clickable { onClick() },
-        colors = CardDefaults.cardColors(containerColor = cardColor),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(title, color = textColor, fontWeight = FontWeight.SemiBold)
-                Text(subtitle, color = Muted, fontSize = 11.sp)
-            }
-            Text("›", color = Muted, fontSize = 24.sp)
-        }
+    NavigationBar(containerColor = Color.White) {
+        NavigationBarItem(
+            selected = selected == "Home",
+            onClick = onHome,
+            icon = { Text("⌂", fontSize = 22.sp) },
+            label = { Text("Home") }
+        )
+        NavigationBarItem(
+            selected = selected == "Profile",
+            onClick = onProfile,
+            icon = { Text("●", fontSize = 22.sp) },
+            label = { Text("Profile") }
+        )
     }
 }
 
 @Composable
 fun InformationScreen(
     title: String,
-    cardColor: Color,
-    textColor: Color,
     onBack: () -> Unit
 ) {
     Column(
-        modifier = Modifier
+        Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(20.dp)
@@ -1058,113 +823,122 @@ fun InformationScreen(
         )
 
         Spacer(Modifier.height(20.dp))
-        HarborLogo(65)
-        Spacer(Modifier.height(15.dp))
-
-        Text(title, color = textColor, fontSize = 27.sp,
+        Text(title, color = Navy, fontSize = 27.sp,
             fontWeight = FontWeight.Bold)
 
         Spacer(Modifier.height(18.dp))
 
-        Card(
-            colors = CardDefaults.cardColors(containerColor = cardColor),
-            shape = RoundedCornerShape(18.dp)
-        ) {
-            Column(Modifier.padding(18.dp)) {
-                if (title == "About Harbor") {
-                    Text(
-                        "Welcome to Harbor – Social Network",
-                        color = textColor,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 19.sp
-                    )
+        when (title) {
+            "Contact Us" -> {
+                InfoHeading("Harbor Social Network")
+                InfoText("Founder: Amit Chaudhary")
+                InfoText("Email: crackzoneexam@gmail.com")
+                InfoText(
+                    "For support, feedback or questions about Harbor, contact us through the official email address above."
+                )
+            }
 
-                    Spacer(Modifier.height(13.dp))
+            "Privacy Policy" -> {
+                InfoHeading("1. Introduction")
+                InfoText(
+                    "Harbor is a social networking application. This policy explains how information may be collected, used and protected when you use the application."
+                )
+                InfoHeading("2. Information We Collect")
+                InfoText(
+                    "Account information such as name, username and email address may be stored to provide account and profile services. Information you choose to add to your profile may also be stored."
+                )
+                InfoHeading("3. How Information Is Used")
+                InfoText(
+                    "Information is used to create and manage accounts, provide app features, maintain security and respond to support requests."
+                )
+                InfoHeading("4. Storage and Security")
+                InfoText(
+                    "Harbor uses Firebase services for authentication and database storage. Reasonable measures are intended to protect account information. No online service can guarantee absolute security."
+                )
+                InfoHeading("5. Sharing")
+                InfoText(
+                    "Harbor does not intend to sell personal information. Information may be processed by service providers required to operate the application or disclosed when legally required."
+                )
+                InfoHeading("6. Data Deletion")
+                InfoText(
+                    "To request account or personal data deletion, contact crackzoneexam@gmail.com. Requests will be reviewed and handled subject to applicable legal requirements."
+                )
+                InfoHeading("7. Children's Privacy")
+                InfoText(
+                    "Harbor is not intended for children under the minimum age permitted to use the service in their region without required consent."
+                )
+                InfoHeading("8. Policy Updates")
+                InfoText(
+                    "This policy may be updated as Harbor develops. Updated terms will be made available in the application."
+                )
+                InfoHeading("Contact")
+                InfoText("crackzoneexam@gmail.com")
+            }
 
-                    InfoParagraph(
-                        "Harbor is a modern social networking platform designed to bring people together through communication, creativity, and meaningful connections.",
-                        textColor
-                    )
-
-                    InfoParagraph("Our Vision", textColor, true)
-                    InfoParagraph(
-                        "To build a simple, secure and user-friendly social networking experience.",
-                        textColor
-                    )
-
-                    InfoParagraph("What You Can Do on Harbor", textColor, true)
-
-                    listOf(
-                        "Create and manage your personal profile.",
-                        "Share photos, videos and text posts.",
-                        "Connect and communicate with other users.",
-                        "Discover content and communities.",
-                        "Like, comment on and share posts.",
-                        "Receive notifications and updates.",
-                        "Manage your privacy and account settings."
-                    ).forEach {
-                        InfoParagraph("• $it", textColor)
-                    }
-
-                    InfoParagraph("Founder", textColor, true)
-                    InfoParagraph("Amit Chaudhary\nFounder & Creator of Harbor Social Network.", textColor)
-
-                    InfoParagraph("Application Information", textColor, true)
-                    InfoParagraph(
-                        "Application Name: Harbor\nPlatform: Android\nVersion: 2.0.0\nCategory: Social Media\nCopyright: © 2026 Harbor. All Rights Reserved.",
-                        textColor
-                    )
-
-                    InfoParagraph("Connect • Share • Discover", textColor, true)
-                    InfoParagraph("Thank you for being part of Harbor!", textColor)
-                } else {
-                    InfoParagraph(
-                        "$title\n\nHarbor respects its users and aims to provide a safe and responsible social networking experience.\n\nPlease review this document and the official policy before using the platform.",
-                        textColor
-                    )
-                }
+            "Terms & Conditions" -> {
+                InfoHeading("1. Acceptance")
+                InfoText(
+                    "By accessing or using Harbor, you agree to these Terms & Conditions. If you do not agree, do not use the application."
+                )
+                InfoHeading("2. Account")
+                InfoText(
+                    "You are responsible for providing accurate account information and keeping your login credentials secure."
+                )
+                InfoHeading("3. User Conduct")
+                InfoText(
+                    "You must not post unlawful, abusive, threatening, misleading or infringing content, harass others, impersonate people or misuse the platform."
+                )
+                InfoHeading("4. User Content")
+                InfoText(
+                    "You remain responsible for content you submit. You must have the necessary rights and permissions to share it."
+                )
+                InfoHeading("5. Security")
+                InfoText(
+                    "Do not attempt to access another person's account, disrupt the service or bypass security controls."
+                )
+                InfoHeading("6. Account Suspension")
+                InfoText(
+                    "Accounts may be restricted or suspended where there is a serious violation of these terms or a security or legal concern."
+                )
+                InfoHeading("7. Service Changes")
+                InfoText(
+                    "Features may change, be limited or become unavailable as the application is developed."
+                )
+                InfoHeading("8. Disclaimer")
+                InfoText(
+                    "The application is provided on an as-available basis. To the extent permitted by law, no guarantee is made that the service will always be uninterrupted or error-free."
+                )
+                InfoHeading("9. Contact")
+                InfoText("crackzoneexam@gmail.com")
             }
         }
+
+        Spacer(Modifier.height(25.dp))
+        Text(
+            "Harbor • Connect • Share • Discover",
+            color = Muted
+        )
     }
 }
 
 @Composable
-fun InfoParagraph(
-    text: String,
-    color: Color,
-    heading: Boolean = false
-) {
+fun InfoHeading(text: String) {
     Text(
         text,
-        color = color,
-        fontSize = if (heading) 17.sp else 14.sp,
-        fontWeight = if (heading) FontWeight.Bold else FontWeight.Normal,
-        lineHeight = 23.sp,
-        modifier = Modifier.padding(vertical = 8.dp)
+        color = Navy,
+        fontSize = 17.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(top = 16.dp, bottom = 5.dp)
     )
 }
 
 @Composable
-fun SimpleScreen(
-    title: String,
-    subtitle: String,
-    cardColor: Color,
-    textColor: Color
-) {
-    Column(Modifier.padding(20.dp)) {
-        Text(title, color = textColor, fontSize = 25.sp,
-            fontWeight = FontWeight.Bold)
-
-        Spacer(Modifier.height(20.dp))
-
-        Card(
-            colors = CardDefaults.cardColors(containerColor = cardColor)
-        ) {
-            Text(
-                subtitle,
-                color = textColor,
-                modifier = Modifier.padding(20.dp)
-            )
-        }
-    }
+fun InfoText(text: String) {
+    Text(
+        text,
+        color = Ink,
+        fontSize = 14.sp,
+        lineHeight = 22.sp,
+        modifier = Modifier.padding(vertical = 4.dp)
+    )
 }
