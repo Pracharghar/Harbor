@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "43445655802",
+    "project_id": "harbor-b128d",
+    "storage_bucket": "harbor-b128d.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:43445655802:android:88987faa4acc11de791143",
+        "android_client_info": {
+          "package_name": "com.harbor.social"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCOq-u8zC5OFZ9bvFNzA_kIB2npnIVCbww"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
